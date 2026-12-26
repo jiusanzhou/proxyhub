@@ -68,7 +68,16 @@ func textCreator(cfg x.TypedLazyConfig, opts ...Option) (pool.Source, error) {
 	return NewText(name, config.URL, pool.Protocol(config.Protocol)), nil
 }
 
+func subscriptionCreator(cfg x.TypedLazyConfig, opts ...Option) (pool.Source, error) {
+	var config SubscriptionConfig
+	if err := cfg.Unmarshal(&config); err != nil {
+		return nil, fmt.Errorf("subscription source unmarshal: %w", err)
+	}
+	return NewSubscription(cfg.Name, config)
+}
+
 func init() {
 	_ = Register("proxifly", proxiflyCreator)
 	_ = Register("text", textCreator)
+	_ = Register("subscription", subscriptionCreator)
 }

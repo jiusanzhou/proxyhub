@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -88,7 +89,7 @@ func New(opts ...Option) *Pool {
 	return p
 }
 
-// Refresh 立即从所有 source 拉取代理（聚合 + 去重）
+// Refresh 立即从所有 source 拉取代理（聚合 + 规范化指纹去重）
 func (p *Pool) Refresh(ctx context.Context) (int, error) {
 	if len(p.sources) == 0 {
 		return 0, fmt.Errorf("no sources configured")
@@ -112,18 +113,54 @@ func (p *Pool) Refresh(ctx context.Context) (int, error) {
 				p.logger.Warn("proxy source failed", "source", s.Name(), "err", err)
 				return
 			}
+			for _, item := range items {
+				if item != nil {
+					item.MergeSources(s.Name())
+				}
+			}
 			all = append(all, items...)
 			p.logger.Info("proxy source fetched", "source", s.Name(), "count", len(items))
 		}(src)
 	}
 	wg.Wait()
 
-	// 从 store 加载历史健康度
+	grouped := make(map[string]*Proxy, len(all))
+	invalid := 0
+	for _, np := range all {
+		if np == nil {
+			continue
+		}
+		if err := CanonicalizeProxy(np); err != nil {
+			invalid++
+			continue
+		}
+		if previous, ok := grouped[np.Fingerprint]; ok {
+			grouped[np.Fingerprint] = mergeFetched(previous, np)
+		} else {
+			grouped[np.Fingerprint] = np
+		}
+	}
+	if invalid > 0 {
+		p.logger.Warn("invalid proxy records skipped", "count", invalid)
+	}
+
+	// 从 store 加载历史健康度，旧记录也在此处兼容为指纹主键。
 	historical := map[string]*Proxy{}
 	if p.store != nil {
 		if loaded, err := p.store.LoadAll(ctx); err == nil {
 			for _, hp := range loaded {
-				historical[hp.URL] = hp
+				if err := CanonicalizeProxy(hp); err != nil {
+					continue
+				}
+				previous, ok := historical[hp.Fingerprint]
+				if !ok {
+					historical[hp.Fingerprint] = hp
+				} else if healthier(hp, previous) {
+					hp.MergeSources(previous.SourceNames()...)
+					historical[hp.Fingerprint] = hp
+				} else {
+					previous.MergeSources(hp.SourceNames()...)
+				}
 			}
 		}
 	}
@@ -131,24 +168,18 @@ func (p *Pool) Refresh(ctx context.Context) (int, error) {
 	added := 0
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	seen := map[string]bool{}
-	for _, np := range all {
-		if seen[np.URL] {
+	for fingerprint, np := range grouped {
+		if existing, ok := p.proxies[fingerprint]; ok {
+			existing.UpdateMetadata(np)
 			continue
 		}
-		seen[np.URL] = true
-
-		if existing, ok := p.proxies[np.URL]; ok {
-			existing.Country = np.Country
-			existing.Protocol = np.Protocol
-			existing.Anonymity = np.Anonymity
-			continue
-		}
-		if h, ok := historical[np.URL]; ok {
+		if h, ok := historical[fingerprint]; ok {
 			np.SetStats(h.TotalRequests(), h.SuccessCount(), h.FailCount(), int64(h.AvgLatencyMs()*1000))
 			np.SetLastUsedAt(h.LastUsedAt())
+			np.SetBannedUntil(h.BannedUntil())
+			np.MergeSources(h.SourceNames()...)
 		}
-		p.proxies[np.URL] = np
+		p.proxies[fingerprint] = np
 		added++
 	}
 
@@ -156,6 +187,40 @@ func (p *Pool) Refresh(ctx context.Context) (int, error) {
 		return added, fmt.Errorf("all sources failed")
 	}
 	return added, nil
+}
+
+func mergeFetched(a, b *Proxy) *Proxy {
+	winner, other := a, b
+	if lessMetadata(b, a) {
+		winner, other = b, a
+	}
+	winner.MergeSources(other.SourceNames()...)
+	return winner
+}
+
+func lessMetadata(a, b *Proxy) bool {
+	aSources := strings.Join(a.SourceNames(), "\x00")
+	bSources := strings.Join(b.SourceNames(), "\x00")
+	if aSources != bSources {
+		return aSources < bSources
+	}
+	if a.Country != b.Country {
+		return a.Country < b.Country
+	}
+	if a.Anonymity != b.Anonymity {
+		return a.Anonymity < b.Anonymity
+	}
+	return a.URL < b.URL
+}
+
+func healthier(a, b *Proxy) bool {
+	if a.Score() != b.Score() {
+		return a.Score() > b.Score()
+	}
+	if a.TotalRequests() != b.TotalRequests() {
+		return a.TotalRequests() > b.TotalRequests()
+	}
+	return a.URL < b.URL
 }
 
 // Start 启动后台定时刷新
@@ -239,17 +304,21 @@ func (p *Pool) candidates(opts PickOpts) []*Proxy {
 	defer p.mu.RUnlock()
 	out := make([]*Proxy, 0, len(p.proxies))
 	for _, pr := range p.proxies {
+		if pr.RecordKind() != KindProxy {
+			continue
+		}
 		if pr.IsBanned() {
 			continue
 		}
-		if opts.Protocol != "" && pr.Protocol != opts.Protocol {
+		country, _, protocol, _ := pr.Metadata()
+		if opts.Protocol != "" && protocol != opts.Protocol {
 			continue
 		}
-		if opts.HTTPSOnly && pr.Protocol != ProtoHTTPS {
+		if opts.HTTPSOnly && protocol != ProtoHTTPS {
 			continue
 		}
-		if opts.Country != "" && pr.Country != opts.Country {
-			if !(opts.PreferAsian && pr.IsAsian()) {
+		if opts.Country != "" && country != opts.Country {
+			if !opts.PreferAsian || !asianCountries[strings.ToUpper(country)] {
 				continue
 			}
 		}
@@ -292,22 +361,26 @@ func (p *Pool) All() []*Proxy {
 	return out
 }
 
-// Get 按 URL 获取
-func (p *Pool) Get(url string) *Proxy {
+// Get 按 URL 获取（兼容不同 URL 写法的旧客户端）
+func (p *Pool) Get(rawURL string) *Proxy {
+	fingerprint, err := FingerprintForURL(rawURL)
+	if err != nil {
+		return nil
+	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return p.proxies[url]
+	return p.proxies[fingerprint]
 }
 
 // Stats 池整体统计
 type Stats struct {
-	Total       int            `json:"total"`
-	Available   int            `json:"available"`
-	Banned      int            `json:"banned"`
-	ByCountry   map[string]int `json:"by_country"`
-	ByProtocol  map[string]int `json:"by_protocol"`
-	AvgScore    float64        `json:"avg_score"`
-	AvgLatency  float64        `json:"avg_latency_ms"`
+	Total      int            `json:"total"`
+	Available  int            `json:"available"`
+	Banned     int            `json:"banned"`
+	ByCountry  map[string]int `json:"by_country"`
+	ByProtocol map[string]int `json:"by_protocol"`
+	AvgScore   float64        `json:"avg_score"`
+	AvgLatency float64        `json:"avg_latency_ms"`
 }
 
 // Stats 返回当前池统计信息
@@ -319,24 +392,29 @@ func (p *Pool) Stats() Stats {
 		ByProtocol: map[string]int{},
 	}
 	var sumScore, sumLatency float64
-	var nLatency int
+	var nServing, nLatency int
 	for _, pr := range p.proxies {
+		country, _, protocol, _ := pr.Metadata()
 		s.Total++
+		s.ByCountry[country]++
+		s.ByProtocol[string(protocol)]++
+		if pr.RecordKind() != KindProxy {
+			continue
+		}
+		nServing++
 		if pr.IsBanned() {
 			s.Banned++
 		} else {
 			s.Available++
 		}
-		s.ByCountry[pr.Country]++
-		s.ByProtocol[string(pr.Protocol)]++
 		sumScore += pr.Score()
 		if lat := pr.AvgLatencyMs(); lat > 0 {
 			sumLatency += lat
 			nLatency++
 		}
 	}
-	if s.Total > 0 {
-		s.AvgScore = sumScore / float64(s.Total)
+	if nServing > 0 {
+		s.AvgScore = sumScore / float64(nServing)
 	}
 	if nLatency > 0 {
 		s.AvgLatency = sumLatency / float64(nLatency)

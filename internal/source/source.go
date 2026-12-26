@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -102,10 +101,10 @@ func (s *Proxifly) Fetch(ctx context.Context) ([]*pool.Proxy, error) {
 			Anonymity: pool.Anonymity(strings.ToLower(e.Anonymity)),
 			Source:    s.Name(),
 		}
-		if p.URL == "" && p.Host != "" && p.Port > 0 {
-			p.URL = fmt.Sprintf("%s://%s:%d", p.Protocol, p.Host, p.Port)
+		if p.URL == "" && (p.Host == "" || p.Port <= 0) {
+			continue
 		}
-		if p.URL == "" {
+		if err := pool.CanonicalizeProxy(p); err != nil {
 			continue
 		}
 		if p.Anonymity == "" {
@@ -177,11 +176,11 @@ func (s *Text) Name() string { return s.SourceName }
 func (s *Text) Fetch(ctx context.Context) ([]*pool.Proxy, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.URL, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s fetch %s: invalid request", s.SourceName, redactedSubscriptionURL(s.URL))
 	}
 	resp, err := s.HTTPClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s fetch: %w", s.SourceName, err)
+		return nil, fmt.Errorf("%s fetch %s: %s", s.SourceName, redactedSubscriptionURL(s.URL), fetchFailureReason(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -192,44 +191,13 @@ func (s *Text) Fetch(ctx context.Context) ([]*pool.Proxy, error) {
 		return nil, err
 	}
 
-	out := []*pool.Proxy{}
-	for _, raw := range strings.Split(string(data), "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		p := parseProxyLine(line, s.DefaultProto, s.DefaultCountry, s.SourceName)
-		if p != nil {
-			out = append(out, p)
-		}
+	out := parseLines(data, parseOptions{
+		format:          formatText,
+		defaultProtocol: s.DefaultProto,
+		source:          s.SourceName,
+	}, true)
+	for _, p := range out {
+		p.Country = s.DefaultCountry
 	}
 	return out, nil
-}
-
-// parseProxyLine 解析单行
-func parseProxyLine(line string, defProto pool.Protocol, defCountry, source string) *pool.Proxy {
-	var proto = defProto
-	rest := line
-	if i := strings.Index(line, "://"); i > 0 {
-		proto = pool.Protocol(strings.ToLower(line[:i]))
-		rest = line[i+3:]
-	}
-	parts := strings.Split(rest, ":")
-	if len(parts) != 2 {
-		return nil
-	}
-	host := parts[0]
-	port, err := strconv.Atoi(parts[1])
-	if err != nil || port <= 0 || port > 65535 {
-		return nil
-	}
-	return &pool.Proxy{
-		URL:       fmt.Sprintf("%s://%s:%d", proto, host, port),
-		Host:      host,
-		Port:      port,
-		Protocol:  proto,
-		Country:   defCountry,
-		Anonymity: pool.AnonUnknown,
-		Source:    source,
-	}
 }

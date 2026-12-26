@@ -1,0 +1,4 @@
+# default protocol is supplied by config
+192.0.2.10:8080
+[2001:db8::3]:1080
+2001:db8::4:8080

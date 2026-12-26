@@ -2,10 +2,13 @@
 
 export interface Proxy {
   url: string
-  protocol: 'http' | 'https' | 'socks4' | 'socks5'
+  fingerprint: string
+  kind: 'proxy' | 'node' | string
+  protocol: 'http' | 'https' | 'socks4' | 'socks5' | string
   country: string
   anonymity: string
   source: string
+  sources: string[]
   score: number
   success_rate: number
   avg_latency_ms: number

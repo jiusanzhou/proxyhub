@@ -5,7 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-26
+
+### Added
+- `subscription` source with Clash YAML, sing-box JSON, whole-payload base64, URI-list, and host:port text parsing, automatic format detection, filters, and bounded HTTP retrieval.
+- Canonical SHA-256 proxy/node fingerprints, cross-source deduplication, merged `sources` attribution, and additive `fingerprint` / `kind` / `sources` API, Go SDK, and dashboard metadata.
+- Export-only records for SS, VMess, VLESS, Trojan, Hysteria2, TUIC, and other subscription nodes. Node configurations remain private and nodes are never selected or health-checked as serving proxies.
+
+### Changed
+- Unified HTTP/HTTPS/SOCKS URI parsing now handles URL-encoded credentials and bracketed IPv6 consistently across sources.
+- SQLite, PostgreSQL, and D1 storage migrate to fingerprint primary keys. SQLite/PostgreSQL keep a `proxies_legacy_v1` recovery table; D1 uses an idempotent staged migration. Back up data before upgrading, and do not mix old and new writers during migration.
+- Subscription retrieval rejects private, loopback, link-local, multicast, unspecified, and CGNAT destinations by default, including redirects and DNS rebinding. `allow_private: true` explicitly enables trusted local subscriptions.
+
+### Security
+- Subscription response bodies and credential-bearing request errors are not returned in errors; displayed subscription endpoints omit userinfo, query tokens, and the original path.
 
 ## [0.5.0] - 2026-04-25
 

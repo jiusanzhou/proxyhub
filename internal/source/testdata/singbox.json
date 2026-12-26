@@ -1,0 +1,32 @@
+{
+  "outbounds": [
+    {
+      "type": "http",
+      "tag": "Secure HTTP",
+      "server": "secure.example.com",
+      "server_port": 443,
+      "username": "user",
+      "password": "pass",
+      "tls": {"enabled": true}
+    },
+    {
+      "type": "socks",
+      "tag": "Legacy Socks",
+      "server": "198.51.100.10",
+      "server_port": 1080,
+      "version": "4"
+    },
+    {
+      "type": "vless",
+      "tag": "VLESS node",
+      "server": "vless.example.com",
+      "server_port": 443,
+      "uuid": "00000000-0000-0000-0000-000000000002"
+    },
+    {
+      "type": "selector",
+      "tag": "ignored",
+      "outbounds": ["VLESS node"]
+    }
+  ]
+}

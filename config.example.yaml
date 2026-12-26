@@ -22,7 +22,7 @@ store:
   config:
     dsn: postgres://proxyhub:password@localhost:5432/proxyhub?sslmode=disable
 
-# Sources: 默认 Proxifly + 自定义文本订阅
+# Sources: 默认 Proxifly + 自定义文本订阅 + 多格式订阅
 sources:
   - name: proxifly
     type: proxifly
@@ -32,3 +32,17 @@ sources:
     config:
       url: https://example.com/proxies.txt
       protocol: http
+
+  - name: my-subscription
+    type: subscription
+    config:
+      url: https://example.com/subscription?token=replace-me
+      format: auto # auto / clash / singbox / base64 / uri / text
+      default_protocol: http # text 格式的默认协议
+      # include: '(?i)hong kong|premium'
+      # exclude: '(?i)expired'
+      timeout: 30s
+      max_bytes: 8388608
+      max_redirects: 5
+      # 仅本地/自托管订阅显式开启；默认拒绝私网、回环、链路本地及 CGNAT 地址
+      allow_private: false

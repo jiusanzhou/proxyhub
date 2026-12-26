@@ -33,7 +33,7 @@ Compatible with Bright Data / SmartProxy / Oxylabs standard proxy interface sema
 ## Features
 
 - 🚀 **Zero external dependencies**: single Go binary + SQLite
-- 🌐 **Multi-source aggregation**: proxifly (3000+ proxies, refreshed every 5 min) + custom text subscriptions
+- 🌐 **Multi-source aggregation**: proxifly, custom text feeds, and Clash/sing-box/base64/URI subscriptions
 - 🔬 **Active health probing**: background L4/L7 probing, automatically mark unavailable, record real latency
 - 📊 **Health scoring**: `score = success_rate * 0.6 + latency_score * 0.4`
 - 🔁 **Smart rotation**: randomly choose from TopN high-score proxies to avoid hot-spot overuse
@@ -271,6 +271,34 @@ Full list `proxyhub serve --help`, main fields:
 --check-target string        L7 target host:port (default httpbin.org:80)
 --check-ban-on-fail int      consecutive fails to ban (default 3)
 ```
+
+## Subscription Sources
+
+The `subscription` source accepts authenticated HTTP/HTTPS/SOCKS URIs, bracketed IPv6 endpoints, Clash YAML (`proxies`), sing-box JSON (`outbounds`), a whole payload encoded with standard or URL-safe base64, URI lists, and plain `host:port` text. Auto-detection tries Clash, sing-box, base64, URI, then text; set `format` to force one parser.
+
+```yaml
+sources:
+  - name: provider
+    type: subscription
+    config:
+      url: https://provider.example/sub?token=replace-me
+      format: auto # auto / clash / singbox / base64 / uri / text
+      default_protocol: http # used only by host:port text
+      include: '(?i)premium|hong kong' # optional entry-name/raw-URI regex
+      exclude: '(?i)expired'
+      timeout: 30s
+      max_bytes: 8388608 # 8 MiB default
+      max_redirects: 5
+      allow_private: false
+```
+
+Subscription URLs must use HTTP or HTTPS. Responses are size-limited and retrieval has a timeout and redirect limit. By default, every dial—including redirects—is checked against loopback, private, link-local, multicast, unspecified, CGNAT, and other non-public addresses; DNS answers are validated and the validated address is dialed directly. Set `allow_private: true` only for trusted local/self-hosted subscriptions. Fetch errors and logs omit URL userinfo, query tokens, and the original path.
+
+Equivalent proxy URLs share one canonical SHA-256 fingerprint, and duplicates across sources are merged with a sorted `sources` list. API records include `fingerprint`, `kind`, and `sources`; existing `url` and `source` fields remain available.
+
+SS, VMess, VLESS, Trojan, Hysteria2, TUIC, and other non-forwarding subscription entries are retained as `kind: "node"` records for future export. Their public URL is `node://<fingerprint>`; raw node configurations and credentials are not returned by the REST API or dashboard. Nodes are never picked, used in sessions, dialed by health checks, or counted as available proxies.
+
+On upgrade, SQLite/PostgreSQL/D1 storage migrates to fingerprint primary keys so distinct node configurations can share an endpoint. SQLite and PostgreSQL retain `proxies_legacy_v1` for recovery; D1 uses an idempotent staged migration. Back up the database first and do not run old and new writers together during migration.
 
 ## Health Check Workflow
 

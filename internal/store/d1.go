@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"go.zoe.im/proxyhub/internal/pool"
@@ -111,7 +112,7 @@ func (s *D1Store) execSQL(ctx context.Context, sql string, params []any) (*d1Res
 	}
 
 	var lastErr error
-	for attempt := 0; attempt < d1MaxRetries; attempt++ {
+	for attempt := range d1MaxRetries {
 		if attempt > 0 {
 			wait := d1RetryBaseWait * time.Duration(1<<uint(attempt-1))
 			select {
@@ -181,55 +182,16 @@ func (s *D1Store) Save(ctx context.Context, proxies []*pool.Proxy) error {
 
 	const chunkSize = 20 // D1 API 单次请求建议不超过 20 条
 	now := time.Now().UnixNano()
-
-	const upsertSQL = `
-		INSERT INTO proxies (
-			proxy_url, protocol, country, anonymity,
-			total_requests, success_count, fail_count,
-			last_latency_ms, avg_latency_ms_x1000,
-			is_banned, ban_until_ns, last_used_at_ns, last_check_at_ns, source
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(proxy_url) DO UPDATE SET
-			protocol = excluded.protocol,
-			country = excluded.country,
-			anonymity = excluded.anonymity,
-			total_requests = excluded.total_requests,
-			success_count = excluded.success_count,
-			fail_count = excluded.fail_count,
-			last_latency_ms = excluded.last_latency_ms,
-			avg_latency_ms_x1000 = excluded.avg_latency_ms_x1000,
-			is_banned = excluded.is_banned,
-			ban_until_ns = excluded.ban_until_ns,
-			last_used_at_ns = excluded.last_used_at_ns,
-			last_check_at_ns = excluded.last_check_at_ns,
-			source = excluded.source`
-
 	for i := 0; i < len(proxies); i += chunkSize {
-		end := i + chunkSize
-		if end > len(proxies) {
-			end = len(proxies)
-		}
-		chunk := proxies[i:end]
-
-		var stmts []d1Request
-		for _, p := range chunk {
-			isBanned := 0
-			if p.IsBanned() {
-				isBanned = 1
+		end := min(i+chunkSize, len(proxies))
+		for _, p := range proxies[i:end] {
+			r, err := recordFromProxy(p, now)
+			if err != nil {
+				return fmt.Errorf("save proxy: %w", err)
 			}
-			stmts = append(stmts, d1Request{
-				SQL: upsertSQL,
-				Params: []any{
-					p.URL, string(p.Protocol), p.Country, string(p.Anonymity),
-					p.TotalRequests(), p.SuccessCount(), p.FailCount(),
-					p.LastLatencyMs(), int64(p.AvgLatencyMs() * 1000),
-					isBanned, p.BannedUntil(), p.LastUsedAt(), now, p.Source,
-				},
-			})
-		}
-
-		if err := s.execBatch(ctx, stmts); err != nil {
-			return fmt.Errorf("save chunk %d: %w", i/chunkSize, err)
+			if _, err := s.execSQL(ctx, sqliteUpsertSQL, r.values(false)); err != nil {
+				return fmt.Errorf("save %s: %w", r.fingerprint, err)
+			}
 		}
 	}
 	return nil
@@ -238,44 +200,52 @@ func (s *D1Store) Save(ctx context.Context, proxies []*pool.Proxy) error {
 // LoadAll 加载所有代理
 func (s *D1Store) LoadAll(ctx context.Context) ([]*pool.Proxy, error) {
 	resp, err := s.execSQL(ctx, `
-		SELECT proxy_url, protocol, country, anonymity,
+		SELECT fingerprint, proxy_url, protocol, country, anonymity,
 			total_requests, success_count, fail_count,
 			last_latency_ms, avg_latency_ms_x1000,
-			ban_until_ns, last_used_at_ns, source
+			is_banned, ban_until_ns, last_used_at_ns, last_check_at_ns,
+			source, kind, sources, node_config
 		FROM proxies`, nil)
 	if err != nil {
 		return nil, err
 	}
-
 	if len(resp.Result) == 0 {
 		return nil, nil
 	}
 
 	var out []*pool.Proxy
 	for _, row := range resp.Result[0].Results {
-		p := &pool.Proxy{}
-
-		p.URL, _ = row["proxy_url"].(string)
-		protoStr, _ := row["protocol"].(string)
-		p.Country, _ = row["country"].(string)
-		anonStr, _ := row["anonymity"].(string)
-		p.Source, _ = row["source"].(string)
-
-		p.Protocol = pool.Protocol(protoStr)
-		p.Anonymity = pool.Anonymity(anonStr)
-
-		totalReq := toInt64(row["total_requests"])
-		successCount := toInt64(row["success_count"])
-		failCount := toInt64(row["fail_count"])
-		avgLatencyX1000 := toInt64(row["avg_latency_ms_x1000"])
-
-		p.SetStats(totalReq, successCount, failCount, avgLatencyX1000)
-		p.SetBannedUntil(toInt64(row["ban_until_ns"]))
-		p.SetLastUsedAt(toInt64(row["last_used_at_ns"]))
-
+		r := d1ProxyRecord(row)
+		p, err := r.proxy()
+		if err != nil {
+			return nil, fmt.Errorf("load %s: %w", r.fingerprint, err)
+		}
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+func d1ProxyRecord(row map[string]any) proxyRecord {
+	r := proxyRecord{}
+	r.fingerprint, _ = row["fingerprint"].(string)
+	r.proxyURL, _ = row["proxy_url"].(string)
+	r.protocol, _ = row["protocol"].(string)
+	r.country, _ = row["country"].(string)
+	r.anonymity, _ = row["anonymity"].(string)
+	r.source, _ = row["source"].(string)
+	r.kind, _ = row["kind"].(string)
+	r.sources, _ = row["sources"].(string)
+	r.nodeConfig, _ = row["node_config"].(string)
+	r.totalRequests = toInt64(row["total_requests"])
+	r.successCount = toInt64(row["success_count"])
+	r.failCount = toInt64(row["fail_count"])
+	r.lastLatencyMs = toInt64(row["last_latency_ms"])
+	r.avgLatencyX1000 = toInt64(row["avg_latency_ms_x1000"])
+	r.isBanned = toInt64(row["is_banned"])
+	r.bannedUntilNs = toInt64(row["ban_until_ns"])
+	r.lastUsedAtNs = toInt64(row["last_used_at_ns"])
+	r.lastCheckAtNs = toInt64(row["last_check_at_ns"])
+	return r
 }
 
 // toInt64 JSON number → int64（D1 返回 float64）
@@ -294,28 +264,151 @@ func toInt64(v any) int64 {
 	return 0
 }
 
-// initSchema 创建表（与 sqlite.go 完全一致）
+// initSchema performs a resumable, staged rebuild because the D1 REST API does
+// not provide a multi-statement transaction. proxies_v2 is fully populated
+// before the original table is renamed to its retained recovery table.
 func (s *D1Store) initSchema(ctx context.Context) error {
-	ddl := []d1Request{
-		{SQL: `CREATE TABLE IF NOT EXISTS proxies (
-			proxy_url TEXT PRIMARY KEY,
-			protocol TEXT NOT NULL,
-			country TEXT NOT NULL DEFAULT 'XX',
-			anonymity TEXT NOT NULL DEFAULT 'unknown',
-			total_requests INTEGER NOT NULL DEFAULT 0,
-			success_count INTEGER NOT NULL DEFAULT 0,
-			fail_count INTEGER NOT NULL DEFAULT 0,
-			last_latency_ms INTEGER NOT NULL DEFAULT 0,
-			avg_latency_ms_x1000 INTEGER NOT NULL DEFAULT 0,
-			is_banned INTEGER NOT NULL DEFAULT 0,
-			ban_until_ns INTEGER NOT NULL DEFAULT 0,
-			last_used_at_ns INTEGER NOT NULL DEFAULT 0,
-			last_check_at_ns INTEGER NOT NULL DEFAULT 0,
-			source TEXT NOT NULL DEFAULT ''
-		)`},
+	tables, err := s.d1TableNames(ctx)
+	if err != nil {
+		return err
+	}
+	hasProxies := tables["proxies"]
+	hasV2 := tables["proxies_v2"]
+	hasLegacy := tables[legacyRecoveryTable]
+
+	if !hasProxies {
+		if hasV2 && hasLegacy {
+			return s.finishD1Migration(ctx)
+		}
+		if hasV2 {
+			return fmt.Errorf("d1 migration: proxies_v2 exists without proxies or %s", legacyRecoveryTable)
+		}
+		if _, err := s.execSQL(ctx, createSQLiteTableSQL("proxies"), nil); err != nil {
+			return err
+		}
+		return s.createD1Indexes(ctx)
+	}
+
+	current, err := s.d1ProxiesSchemaCurrent(ctx)
+	if err != nil {
+		return err
+	}
+	if current {
+		if hasV2 {
+			return fmt.Errorf("d1 migration: current proxies and proxies_v2 both exist")
+		}
+		return s.createD1Indexes(ctx)
+	}
+	if hasLegacy {
+		return fmt.Errorf("d1 migration: recovery table %s already exists", legacyRecoveryTable)
+	}
+	if !hasV2 {
+		if _, err := s.execSQL(ctx, createSQLiteTableSQL("proxies_v2"), nil); err != nil {
+			return fmt.Errorf("d1 create staging table: %w", err)
+		}
+	}
+
+	legacy, err := s.d1LegacyRecords(ctx)
+	if err != nil {
+		return err
+	}
+	merged, err := normalizeLegacyRecords(legacy)
+	if err != nil {
+		return err
+	}
+	v2UpsertSQL := strings.Replace(sqliteUpsertSQL, "INSERT INTO proxies", "INSERT INTO proxies_v2", 1)
+	for _, r := range merged {
+		if _, err := s.execSQL(ctx, v2UpsertSQL, r.values(false)); err != nil {
+			return fmt.Errorf("migrate %s: %w", r.fingerprint, err)
+		}
+	}
+	// Old indexes retain their global names after a table rename. They are safe
+	// to remove once every merged row has reached the staging table.
+	if err := s.execBatch(ctx, []d1Request{
+		{SQL: `DROP INDEX IF EXISTS idx_proxies_country`},
+		{SQL: `DROP INDEX IF EXISTS idx_proxies_protocol`},
+		{SQL: `DROP INDEX IF EXISTS idx_proxies_banned`},
+		{SQL: `ALTER TABLE proxies RENAME TO proxies_legacy_v1`},
+	}); err != nil {
+		return err
+	}
+	return s.finishD1Migration(ctx)
+}
+
+func (s *D1Store) finishD1Migration(ctx context.Context) error {
+	if _, err := s.execSQL(ctx, `ALTER TABLE proxies_v2 RENAME TO proxies`, nil); err != nil {
+		return fmt.Errorf("d1 activate staging table: %w", err)
+	}
+	return s.createD1Indexes(ctx)
+}
+
+func (s *D1Store) createD1Indexes(ctx context.Context) error {
+	return s.execBatch(ctx, []d1Request{
 		{SQL: `CREATE INDEX IF NOT EXISTS idx_proxies_country ON proxies(country)`},
 		{SQL: `CREATE INDEX IF NOT EXISTS idx_proxies_protocol ON proxies(protocol)`},
 		{SQL: `CREATE INDEX IF NOT EXISTS idx_proxies_banned ON proxies(is_banned)`},
+	})
+}
+
+func (s *D1Store) d1TableNames(ctx context.Context) (map[string]bool, error) {
+	resp, err := s.execSQL(ctx, `
+		SELECT name FROM sqlite_master
+		WHERE type = 'table' AND name IN ('proxies', 'proxies_v2', 'proxies_legacy_v1')`, nil)
+	if err != nil {
+		return nil, err
 	}
-	return s.execBatch(ctx, ddl)
+	tables := make(map[string]bool)
+	if len(resp.Result) == 0 {
+		return tables, nil
+	}
+	for _, row := range resp.Result[0].Results {
+		name, _ := row["name"].(string)
+		tables[name] = true
+	}
+	return tables, nil
+}
+
+func (s *D1Store) d1ProxiesSchemaCurrent(ctx context.Context) (bool, error) {
+	resp, err := s.execSQL(ctx, `PRAGMA table_info(proxies)`, nil)
+	if err != nil {
+		return false, err
+	}
+	if len(resp.Result) == 0 {
+		return false, nil
+	}
+	columns := make(map[string]bool)
+	fingerprintPK := false
+	for _, row := range resp.Result[0].Results {
+		name, _ := row["name"].(string)
+		columns[name] = true
+		if name == "fingerprint" && toInt64(row["pk"]) > 0 {
+			fingerprintPK = true
+		}
+	}
+	for _, name := range []string{"fingerprint", "proxy_url", "protocol", "country", "anonymity", "total_requests", "success_count", "fail_count", "last_latency_ms", "avg_latency_ms_x1000", "is_banned", "ban_until_ns", "last_used_at_ns", "last_check_at_ns", "source", "kind", "sources", "node_config"} {
+		if !columns[name] {
+			return false, nil
+		}
+	}
+	return fingerprintPK, nil
+}
+
+func (s *D1Store) d1LegacyRecords(ctx context.Context) ([]proxyRecord, error) {
+	resp, err := s.execSQL(ctx, `
+		SELECT proxy_url, protocol, country, anonymity,
+			total_requests, success_count, fail_count,
+			last_latency_ms, avg_latency_ms_x1000,
+			is_banned, ban_until_ns, last_used_at_ns, last_check_at_ns, source
+		FROM proxies`, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(resp.Result) == 0 {
+		return nil, nil
+	}
+	records := make([]proxyRecord, 0, len(resp.Result[0].Results))
+	for _, row := range resp.Result[0].Results {
+		records = append(records, d1ProxyRecord(row))
+	}
+	return records, nil
 }

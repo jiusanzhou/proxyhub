@@ -55,7 +55,7 @@ jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
-    # golangci-lint 暂未支持 Go 1.25，等 v1.65+ 后移除
+    # Keep non-blocking until the existing repository-wide findings are fixed.
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
@@ -64,7 +64,7 @@ jobs:
           go-version: '1.25'
           cache: true
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v6
+        uses: golangci/golangci-lint-action@v7
         with:
-          version: latest
+          version: v2.16.0
           args: --timeout=5m
