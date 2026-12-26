@@ -33,7 +33,7 @@
 ## 特性
 
 - 🚀 **零外部依赖**：单 Go 二进制 + SQLite
-- 🌐 **多源聚合**：proxifly（3000+ 代理，每 5 分钟更新）+ 自定义文本订阅
+- 🌐 **多源聚合**：proxifly、自定义文本源，以及 Clash / sing-box / base64 / URI 订阅
 - 🔬 **主动健康探测**：后台定期 L4/L7 探测，自动标记不可用，记录真实延迟
 - 📊 **健康度评分**：`score = 成功率 * 0.6 + 延迟分 * 0.4`
 - 🔁 **智能轮转**：TopN 高分代理中随机选，避免热门代理被打爆
@@ -248,6 +248,34 @@ CHECK_CONCURRENCY=200 CHECK_L7=true proxyhub serve
 ```
 
 实测：3336 代理 × 200 并发 × 3s 超时 = 21 秒/轮。
+
+## 订阅源
+
+`subscription` 源支持带认证的 HTTP/HTTPS/SOCKS URI、方括号 IPv6、Clash YAML（`proxies`）、sing-box JSON（`outbounds`）、标准或 URL-safe base64 编码的完整订阅、URI 列表，以及纯 `host:port` 文本。自动识别顺序为 Clash、sing-box、base64、URI、text；也可通过 `format` 强制指定格式。
+
+```yaml
+sources:
+  - name: provider
+    type: subscription
+    config:
+      url: https://provider.example/sub?token=replace-me
+      format: auto # auto / clash / singbox / base64 / uri / text
+      default_protocol: http # 仅用于 host:port 文本
+      include: '(?i)premium|香港' # 可选：匹配节点名或原始 URI 的正则
+      exclude: '(?i)过期'
+      timeout: 30s
+      max_bytes: 8388608 # 默认 8 MiB
+      max_redirects: 5
+      allow_private: false
+```
+
+订阅 URL 只允许 HTTP/HTTPS。下载具有响应大小、超时和重定向次数限制。默认情况下，每次连接（包括重定向）都会拒绝回环、私网、链路本地、组播、未指定、CGNAT 及其他非公网地址；所有 DNS 结果都会校验，并直接连接已验证 IP，防止 DNS rebinding。仅对可信的本地/自托管订阅设置 `allow_private: true`。错误和日志不会包含 URL userinfo、query token 或原始路径。
+
+等价代理 URL 会生成相同的规范化 SHA-256 指纹；跨源重复项只保留一条，并合并为排序后的 `sources`。API 新增 `fingerprint`、`kind` 和 `sources`，原有 `url`、`source` 字段保持兼容。
+
+SS、VMess、VLESS、Trojan、Hysteria2、TUIC 等非转发订阅项会保存为 `kind: "node"`，仅供后续导出。其展示 URL 为 `node://<fingerprint>`；REST API 和 Dashboard 不返回原始节点配置或凭据。节点不会被 pick、绑定 session、健康探测，也不会计入可用代理数。
+
+升级后 SQLite/PostgreSQL/D1 使用指纹主键，因此相同端点上的不同节点配置不会互相覆盖。SQLite/PostgreSQL 保留 `proxies_legacy_v1` 恢复表，D1 使用幂等的分阶段迁移。升级前请备份，迁移期间不要混用旧版与新版写入端。
 
 ## Web Dashboard
 

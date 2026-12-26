@@ -143,6 +143,13 @@ func (c *Checker) Run(ctx context.Context) {
 // runOnce 对当前池内所有代理探测一轮
 func (c *Checker) runOnce(ctx context.Context) {
 	all := c.pool.All()
+	eligible := all[:0]
+	for _, pr := range all {
+		if pr.RecordKind() == KindProxy {
+			eligible = append(eligible, pr)
+		}
+	}
+	all = eligible
 	if len(all) == 0 {
 		return
 	}
@@ -240,7 +247,8 @@ func (c *Checker) doProbe(ctx context.Context, p *Proxy) (time.Duration, error) 
 	defer conn.Close()
 
 	// 只做 L4，或非 http/https 协议 → 这里结束
-	if !c.cfg.EnableL7 || (p.Protocol != ProtoHTTP && p.Protocol != ProtoHTTPS) {
+	_, _, protocol, _ := p.Metadata()
+	if !c.cfg.EnableL7 || (protocol != ProtoHTTP && protocol != ProtoHTTPS) {
 		return time.Since(start), nil
 	}
 

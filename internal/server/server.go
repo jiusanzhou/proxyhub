@@ -22,9 +22,9 @@ import (
 
 // Server proxyhub 服务
 type Server struct {
-	pool         *pool.Pool
-	checker      *pool.Checker
-	sessionMgr   *session.Manager
+	pool       *pool.Pool
+	checker    *pool.Checker
+	sessionMgr *session.Manager
 
 	// 启动时记录，给 /healthz 用
 	startedAt time.Time
@@ -37,9 +37,9 @@ type Server struct {
 // New 创建 server
 func New(p *pool.Pool) *Server {
 	return &Server{
-		pool:        p,
-		startedAt:   time.Now(),
-		sessionMgr:  session.NewManager(10*time.Minute, 3),
+		pool:       p,
+		startedAt:  time.Now(),
+		sessionMgr: session.NewManager(10*time.Minute, 3),
 	}
 }
 
@@ -159,7 +159,8 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	if c := q.Get("country"); c != "" {
 		filtered := make([]*pool.Proxy, 0, len(all))
 		for _, p := range all {
-			if p.Country == c {
+			country, _, _, _ := p.Metadata()
+			if country == c {
 				filtered = append(filtered, p)
 			}
 		}
@@ -169,7 +170,8 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 		filtered := make([]*pool.Proxy, 0, len(all))
 		want := pool.Protocol(proto)
 		for _, p := range all {
-			if p.Protocol == want {
+			_, _, protocol, _ := p.Metadata()
+			if protocol == want {
 				filtered = append(filtered, p)
 			}
 		}
@@ -178,7 +180,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	if onlyAvailable := q.Get("available") == "true"; onlyAvailable {
 		filtered := make([]*pool.Proxy, 0, len(all))
 		for _, p := range all {
-			if !p.IsBanned() {
+			if p.RecordKind() == pool.KindProxy && !p.IsBanned() {
 				filtered = append(filtered, p)
 			}
 		}
@@ -190,7 +192,11 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	case "latency":
 		sort.Slice(all, func(i, j int) bool { return all[i].AvgLatencyMs() < all[j].AvgLatencyMs() })
 	case "country":
-		sort.Slice(all, func(i, j int) bool { return all[i].Country < all[j].Country })
+		sort.Slice(all, func(i, j int) bool {
+			left, _, _, _ := all[i].Metadata()
+			right, _, _, _ := all[j].Metadata()
+			return left < right
+		})
 	default:
 		sort.Slice(all, func(i, j int) bool { return all[i].Score() > all[j].Score() })
 	}
@@ -245,20 +251,20 @@ func (s *Server) handleCheckStats(w http.ResponseWriter, r *http.Request) {
 
 // Response headers written to client on both HTTP and CONNECT paths
 const (
-	HdrProxy      = "X-Proxyhub-Proxy"       // 使用的代理 URL
-	HdrCountry    = "X-Proxyhub-Country"     // 代理国家
-	HdrLatencyMs  = "X-Proxyhub-Latency-Ms"  // 本次请求代理侧延迟
-	HdrSession    = "X-Proxyhub-Session"     // 回显 session ID
-	HdrRotated    = "X-Proxyhub-Rotated"     // session 是否发生 IP 轮转 (true/false)
-	HdrAttempts   = "X-Proxyhub-Attempts"    // 实际尝试次数
+	HdrProxy     = "X-Proxyhub-Proxy"      // 使用的代理 URL
+	HdrCountry   = "X-Proxyhub-Country"    // 代理国家
+	HdrLatencyMs = "X-Proxyhub-Latency-Ms" // 本次请求代理侧延迟
+	HdrSession   = "X-Proxyhub-Session"    // 回显 session ID
+	HdrRotated   = "X-Proxyhub-Rotated"    // session 是否发生 IP 轮转 (true/false)
+	HdrAttempts  = "X-Proxyhub-Attempts"   // 实际尝试次数
 )
 
 // forwardReq 解析自请求头/用户名的前向代理控制参数
 type forwardReq struct {
-	opts     pool.PickOpts
-	session  string        // session id（空 = 无 session）
-	rotate   bool          // 强制轮转
-	ttl      time.Duration // session TTL override
+	opts    pool.PickOpts
+	session string        // session id（空 = 无 session）
+	rotate  bool          // 强制轮转
+	ttl     time.Duration // session TTL override
 }
 
 // parseForwardReq 从请求解析控制参数
@@ -387,8 +393,9 @@ func (s *Server) handleForwardProxy(w http.ResponseWriter, r *http.Request) {
 // writeProxyHeaders 把代理元数据写入响应头
 func writeProxyHeaders(h http.Header, p *pool.Proxy, session string, rotated bool, attempts int, latency time.Duration) {
 	if p != nil {
+		country, _, _, _ := p.Metadata()
 		h.Set(HdrProxy, p.URL)
-		h.Set(HdrCountry, p.Country)
+		h.Set(HdrCountry, country)
 	}
 	if latency > 0 {
 		h.Set(HdrLatencyMs, strconv.FormatInt(latency.Milliseconds(), 10))
@@ -505,12 +512,12 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, req forwa
 
 	const maxRetries = 15
 	var (
-		upstream    net.Conn
-		pickedPr    *pool.Proxy
-		lastErr     error
+		upstream      net.Conn
+		pickedPr      *pool.Proxy
+		lastErr       error
 		totalAttempts int
-		rotatedInit bool
-		latencyOK   time.Duration
+		rotatedInit   bool
+		latencyOK     time.Duration
 	)
 	for attempt := 0; attempt < maxRetries; attempt++ {
 		totalAttempts = attempt + 1
@@ -526,7 +533,8 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, req forwa
 			}
 			break
 		}
-		if pr.Protocol == pool.ProtoSOCKS4 || pr.Protocol == pool.ProtoSOCKS5 {
+		_, _, protocol, _ := pr.Metadata()
+		if protocol == pool.ProtoSOCKS4 || protocol == pool.ProtoSOCKS5 {
 			continue
 		}
 		proxyURL, err := url.Parse(pr.URL)
@@ -583,8 +591,9 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request, req forwa
 
 	// 200 Connection Established + 代理元数据 header
 	headers := "HTTP/1.1 200 Connection Established\r\n"
+	country, _, _, _ := pickedPr.Metadata()
 	headers += fmt.Sprintf("%s: %s\r\n", HdrProxy, pickedPr.URL)
-	headers += fmt.Sprintf("%s: %s\r\n", HdrCountry, pickedPr.Country)
+	headers += fmt.Sprintf("%s: %s\r\n", HdrCountry, country)
 	headers += fmt.Sprintf("%s: %d\r\n", HdrLatencyMs, latencyOK.Milliseconds())
 	headers += fmt.Sprintf("%s: %d\r\n", HdrAttempts, totalAttempts)
 	if req.session != "" {
@@ -686,12 +695,20 @@ func writeJSON(w http.ResponseWriter, code int, body any) {
 }
 
 func proxyToJSON(p *pool.Proxy) map[string]any {
+	country, anonymity, protocol, sources := p.Metadata()
+	primarySource := ""
+	if len(sources) > 0 {
+		primarySource = sources[0]
+	}
 	return map[string]any{
 		"url":            p.URL,
-		"protocol":       p.Protocol,
-		"country":        p.Country,
-		"anonymity":      p.Anonymity,
-		"source":         p.Source,
+		"fingerprint":    p.Fingerprint,
+		"kind":           p.RecordKind(),
+		"protocol":       protocol,
+		"country":        country,
+		"anonymity":      anonymity,
+		"source":         primarySource,
+		"sources":        sources,
 		"score":          p.Score(),
 		"success_rate":   p.SuccessRate(),
 		"avg_latency_ms": p.AvgLatencyMs(),
@@ -770,8 +787,8 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		}
 		sess := s.sessionMgr.Get(body.ID)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"id":         body.ID,
-			"proxy":      proxyToJSON(pr),
+			"id":          body.ID,
+			"proxy":       proxyToJSON(pr),
 			"ttl_seconds": int(sess.TTL.Seconds()),
 		})
 	case http.MethodDelete:

@@ -39,6 +39,12 @@ type Proxy struct {
 	Anonymity Anonymity
 	Source    string
 
+	// Canonical identity. Kind defaults to KindProxy for legacy records.
+	Fingerprint string
+	Kind        string
+	Sources     []string
+	NodeConfig  string
+
 	// 健康度（用 atomic 避免锁）
 	totalReq      atomic.Int64
 	successCount  atomic.Int64
@@ -123,13 +129,15 @@ var asianCountries = map[string]bool{
 
 // IsAsian 是否亚洲代理
 func (p *Proxy) IsAsian() bool {
-	return asianCountries[strings.ToUpper(p.Country)]
+	country, _, _, _ := p.Metadata()
+	return asianCountries[strings.ToUpper(country)]
 }
 
 // String 调试输出
 func (p *Proxy) String() string {
+	country, _, protocol, _ := p.Metadata()
 	return fmt.Sprintf("%s [%s/%s] success=%.1f%% lat=%.0fms",
-		p.URL, p.Country, p.Protocol, p.SuccessRate()*100, p.AvgLatencyMs())
+		p.URL, country, protocol, p.SuccessRate()*100, p.AvgLatencyMs())
 }
 
 // Getter 接口（暴露原子字段）

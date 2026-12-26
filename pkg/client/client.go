@@ -8,7 +8,7 @@
 //
 //  2. 指定偏好（通过 header 传递给 proxyhub）
 //     client := client.NewHTTPClient("http://localhost:7000", &client.PickOpts{
-//         Country: "CN", PreferAsian: true,
+//     Country: "CN", PreferAsian: true,
 //     })
 //
 //  3. REST API：自己管理代理生命周期
@@ -49,15 +49,18 @@ type PickOpts struct {
 
 // Proxy REST API 返回的代理信息
 type Proxy struct {
-	URL          string  `json:"url"`
-	Protocol     string  `json:"protocol"`
-	Country      string  `json:"country"`
-	Anonymity    string  `json:"anonymity"`
-	Source       string  `json:"source"`
-	Score        float64 `json:"score"`
-	SuccessRate  float64 `json:"success_rate"`
-	AvgLatencyMs float64 `json:"avg_latency_ms"`
-	IsBanned     bool    `json:"is_banned"`
+	URL          string   `json:"url"`
+	Fingerprint  string   `json:"fingerprint"`
+	Kind         string   `json:"kind"`
+	Protocol     string   `json:"protocol"`
+	Country      string   `json:"country"`
+	Anonymity    string   `json:"anonymity"`
+	Source       string   `json:"source"`
+	Sources      []string `json:"sources"`
+	Score        float64  `json:"score"`
+	SuccessRate  float64  `json:"success_rate"`
+	AvgLatencyMs float64  `json:"avg_latency_ms"`
+	IsBanned     bool     `json:"is_banned"`
 }
 
 // Stats 池统计
@@ -267,12 +270,12 @@ func (a *API) Refresh(ctx context.Context) (added int, total int, err error) {
 
 // ProxyMeta 从响应头提取的代理元数据
 type ProxyMeta struct {
-	Proxy     string        // 实际使用的代理 URL
-	Country   string        // 代理国家
-	Latency   time.Duration // 本次请求代理延迟
-	Session   string        // 回显的 session ID
-	Rotated   bool          // 本次是否触发了轮转
-	Attempts  int           // 重试次数
+	Proxy    string        // 实际使用的代理 URL
+	Country  string        // 代理国家
+	Latency  time.Duration // 本次请求代理延迟
+	Session  string        // 回显的 session ID
+	Rotated  bool          // 本次是否触发了轮转
+	Attempts int           // 重试次数
 }
 
 // ParseMeta 从 http.Response.Header 提取 proxyhub 元数据
@@ -304,13 +307,13 @@ func ParseMeta(h http.Header) ProxyMeta {
 
 // SessionInfo Session 信息
 type SessionInfo struct {
-	ID           string  `json:"id"`
-	Proxy        *Proxy  `json:"proxy"`
-	CreatedAt    string  `json:"created_at"`
-	LastUsed     string  `json:"last_used"`
-	TTLSeconds   int     `json:"ttl_seconds"`
-	ExpiresIn    int     `json:"expires_in"`
-	FailureCount int     `json:"failure_count"`
+	ID           string `json:"id"`
+	Proxy        *Proxy `json:"proxy"`
+	CreatedAt    string `json:"created_at"`
+	LastUsed     string `json:"last_used"`
+	TTLSeconds   int    `json:"ttl_seconds"`
+	ExpiresIn    int    `json:"expires_in"`
+	FailureCount int    `json:"failure_count"`
 }
 
 // CreateSession 创建/查看 session 绑定

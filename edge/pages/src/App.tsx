@@ -15,7 +15,7 @@ function App() {
   const { data: stats } = usePolling(api.stats, REFRESH_MS)
 
   const availHist = useHistory(health?.available, HISTORY_LEN)
-  const bannedHist = useHistory(health ? health.pool_size - health.available : null, HISTORY_LEN)
+  const bannedHist = useHistory(stats?.banned, HISTORY_LEN)
   const latencyHist = useHistory(stats?.avg_latency_ms, HISTORY_LEN)
 
   // Chart canvas refs
@@ -157,7 +157,8 @@ function App() {
   const isOk = health?.status === 'ok'
   const total = health?.pool_size || 0
   const avail = health?.available || 0
-  const banned = total - avail
+  const banned = stats?.banned || 0
+  const servingTotal = avail + banned
 
   return (
     <div className="app">
@@ -165,7 +166,7 @@ function App() {
         <div className="brand">
           <span className="logo">🔀</span>
           <span className="title">proxyhub</span>
-          <span className="ver">v0.5.0</span>
+          <span className="ver">v0.6.0</span>
         </div>
         <nav className="nav">
           <a href="https://github.com/jiusanzhou/proxyhub" target="_blank" rel="noreferrer">
@@ -185,7 +186,7 @@ function App() {
           <div className="metric">
             <div className="metric-label">Available</div>
             <div className="metric-value ok">{fmtNum(avail)}</div>
-            <div className="metric-sub">{total > 0 ? fmtPct(avail / total) : ''}</div>
+            <div className="metric-sub">{servingTotal > 0 ? fmtPct(avail / servingTotal) : ''}</div>
           </div>
           <div className="metric">
             <div className="metric-label">Banned</div>
@@ -273,7 +274,8 @@ function App() {
               <thead>
                 <tr>
                   <th onClick={() => handleSort('country')}>Country</th>
-                  <th onClick={() => handleSort('url')}>URL</th>
+                  <th onClick={() => handleSort('url')}>URL / Sources</th>
+                  <th onClick={() => handleSort('kind')}>Kind</th>
                   <th onClick={() => handleSort('protocol')}>Proto</th>
                   <th onClick={() => handleSort('score')} className="num">Score</th>
                   <th onClick={() => handleSort('success_rate')} className="num">Success</th>
@@ -284,20 +286,24 @@ function App() {
               </thead>
               <tbody>
                 {proxies.map((p) => {
-                  const status = p.is_banned ? (
+                  const status = p.kind === 'node' ? (
+                    <span className="badge">stored</span>
+                  ) : p.is_banned ? (
                     <span className="badge err">banned</span>
                   ) : (
                     <span className="badge ok">ok</span>
                   )
                   const scorePct = Math.min(100, Math.max(0, p.score * 100))
                   return (
-                    <tr key={p.url}>
+                    <tr key={p.fingerprint || p.url}>
                       <td>
                         {flag(p.country)} {p.country || 'ZZ'}
                       </td>
                       <td className="url" title={p.url}>
                         {p.url}
+                        <div className="muted">{p.sources?.join(', ') || p.source}</div>
                       </td>
+                      <td>{p.kind || 'proxy'}</td>
                       <td>
                         <span className={`badge proto-${p.protocol}`}>{p.protocol}</span>
                       </td>

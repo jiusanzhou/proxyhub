@@ -4,7 +4,8 @@
  * schema 与 internal/store/sqlite.go 保持一致：
  *
  *   CREATE TABLE proxies (
- *     proxy_url TEXT PRIMARY KEY,
+ *     fingerprint TEXT PRIMARY KEY,
+ *     proxy_url TEXT NOT NULL,
  *     protocol TEXT NOT NULL,
  *     country TEXT NOT NULL DEFAULT 'XX',
  *     anonymity TEXT NOT NULL DEFAULT 'unknown',
@@ -17,11 +18,15 @@
  *     ban_until_ns INTEGER NOT NULL DEFAULT 0,
  *     last_used_at_ns INTEGER NOT NULL DEFAULT 0,
  *     last_check_at_ns INTEGER NOT NULL DEFAULT 0,
- *     source TEXT NOT NULL DEFAULT ''
+ *     source TEXT NOT NULL DEFAULT '',
+ *     kind TEXT NOT NULL DEFAULT 'proxy',
+ *     sources TEXT NOT NULL DEFAULT '[]',
+ *     node_config TEXT NOT NULL DEFAULT ''
  *   );
  */
 
 export interface Proxy {
+  fingerprint: string;
   proxy_url: string;
   protocol: string;
   country: string;
@@ -36,7 +41,17 @@ export interface Proxy {
   last_used_at_ns: number;
   last_check_at_ns: number;
   source: string;
+  kind: string;
+  sources: string;
 }
+
+// node_config 含有订阅凭据，公共查询始终显式排除该列。
+const publicProxyColumns = `
+  fingerprint, proxy_url, protocol, country, anonymity,
+  total_requests, success_count, fail_count,
+  last_latency_ms, avg_latency_ms_x1000,
+  is_banned, ban_until_ns, last_used_at_ns, last_check_at_ns,
+  source, kind, sources`;
 
 export interface StatsRow {
   total: number;
@@ -52,8 +67,9 @@ export async function pickProxies(db: D1Database, n = 10): Promise<Proxy[]> {
   // score = success_count * 1.0 / (total_requests + 1) - avg_latency_ms_x1000 / 10000000.0
   const { results } = await db
     .prepare(
-      `SELECT * FROM proxies
-       WHERE is_banned = 0
+      `SELECT ${publicProxyColumns} FROM proxies
+       WHERE kind = 'proxy'
+         AND is_banned = 0
          AND (ban_until_ns = 0 OR ban_until_ns < ?)
        ORDER BY
          CAST(success_count AS REAL) / (total_requests + 1) * 0.6
@@ -76,7 +92,9 @@ export async function listProxies(
 ): Promise<{ proxies: Proxy[]; total: number }> {
   const [listRes, countRes] = await Promise.all([
     db
-      .prepare(`SELECT * FROM proxies ORDER BY last_check_at_ns DESC LIMIT ? OFFSET ?`)
+      .prepare(
+        `SELECT ${publicProxyColumns} FROM proxies ORDER BY last_check_at_ns DESC LIMIT ? OFFSET ?`
+      )
       .bind(limit, offset)
       .all<Proxy>(),
     db.prepare(`SELECT COUNT(*) as total FROM proxies`).first<{ total: number }>(),
@@ -102,8 +120,8 @@ export async function getStats(db: D1Database): Promise<{
       .prepare(
         `SELECT
            COUNT(*) as total,
-           SUM(CASE WHEN is_banned = 0 AND (ban_until_ns = 0 OR ban_until_ns < ?) THEN 1 ELSE 0 END) as active,
-           SUM(CASE WHEN is_banned = 1 OR (ban_until_ns > 0 AND ban_until_ns >= ?) THEN 1 ELSE 0 END) as banned
+           SUM(CASE WHEN kind = 'proxy' AND is_banned = 0 AND (ban_until_ns = 0 OR ban_until_ns < ?) THEN 1 ELSE 0 END) as active,
+           SUM(CASE WHEN kind = 'proxy' AND (is_banned = 1 OR (ban_until_ns > 0 AND ban_until_ns >= ?)) THEN 1 ELSE 0 END) as banned
          FROM proxies`
       )
       .bind(nowNs.toString(), nowNs.toString())

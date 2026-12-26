@@ -1,0 +1,5 @@
+# authenticated proxy and IPv6
+http://user%20name:p%40ss@Example.COM:8080/
+socks5://[2001:db8::2]:1080
+hysteria2://secret@hy.example.com:443#Example Node
+not-a-valid-entry
